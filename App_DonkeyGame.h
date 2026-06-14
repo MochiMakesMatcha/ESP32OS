@@ -1,398 +1,199 @@
 #pragma once
-
 #include "AppBase.h"
 
-class DonkeyBAS : public AppBase {
+#define CGA_ROAD    0x0000 
+#define CGA_CYAN    0x07FF
+#define CGA_MAGENTA 0xF81F
+#define DONKEY_BROWN 0x9410 // Greyish-brown custom color
+
+class AppDonkey : public AppBase {
 private:
-    // Game constants
-    const int ROAD_LEFT = 60;
-    const int ROAD_RIGHT = 180;
-    const int ROAD_CENTER = 120;
-    const int CAR_Y = 200;
-    const int DONKEY_START_Y = 30;
+    int playerLane; // 0 = left, 1 = right
+    int enemyLane;
+    float enemyY;
+    float gameSpeed;
+    int score;
+    bool gameOver;
+    unsigned long lastFrame;
+    uint8_t roadDashOffset;
 
-    // Game state
-    int carLane;        // 0 = left, 1 = right
-    int donkeyLane;
-    int donkeyY;
-    bool donkeyActive;
-    bool gameRunning;
-    bool explosion;
-    int explosionFrame;
+    int getLaneX(int lane) {
+        return lane == 0 ? 60 : 180;
+    }
 
-    // Score
-    int playerScore;
-    int donkeyScore;
-    int highScore;
+    // Redraws the UI layout components whenever the donkey overwrites them
+    void restoreHeaderUI() {
+        tft.setTextColor(CGA_MAGENTA);
+        tft.setTextSize(2);
+        tft.drawString("CGA Racer", 10, 5);
 
-    // Timing
-    unsigned long lastDonkeySpawn;
-    unsigned long lastExplosionTime;
-    unsigned long lastFrameTime;
-    int roadOffset;
-
-    // UI positions
-    const int exitBtnX = 190, exitBtnY = 5, exitBtnW = 40, exitBtnH = 20;
-    const int startBtnX = 70, startBtnY = 100, startBtnW = 100, startBtnH = 40;
-
-    void drawTitleBar() {
-        tft.fillRect(0, 0, 240, 30, TFT_NAVY);
+        tft.fillRoundRect(185, 4, 50, 20, 4, TFT_RED);
         tft.setTextColor(TFT_WHITE);
         tft.setTextSize(1);
-        tft.drawString("DONKEY.BAS", 5, 5);
-        tft.drawString("(c) 1981 Microsoft", 5, 18);
-
-        // Exit button
-        tft.fillRect(exitBtnX, exitBtnY, exitBtnW, exitBtnH, TFT_RED);
-        tft.drawString("EXIT", exitBtnX + 12, exitBtnY + 5);
+        tft.drawString("CLOSE", 193, 10);
     }
 
-    void drawScores() {
-        // Player score (left side)
-        tft.setTextColor(TFT_CYAN);
-        tft.setTextSize(2);
-        tft.drawString("YOU", 10, 60);
-        tft.setTextSize(3);
-        tft.setTextColor(TFT_WHITE);
-        tft.drawString(String(playerScore), 15, 85);
-
-        // Donkey score (right side)
-        tft.setTextColor(TFT_YELLOW);
-        tft.setTextSize(2);
-        tft.drawString("DK", 205, 60);
-        tft.setTextSize(3);
-        tft.setTextColor(TFT_WHITE);
-        tft.drawString(String(donkeyScore), 210, 85);
-
-        // High score center bottom
-        tft.setTextSize(1);
-        tft.setTextColor(TFT_GREEN);
-        tft.drawString("HIGH: " + String(highScore), 85, 230);
-    }
-
-    void drawRoad() {
-        // Road background
-        tft.fillRect(ROAD_LEFT, 30, ROAD_RIGHT - ROAD_LEFT, 200, TFT_DARKGREY);
-
-        // Road edges
-        tft.drawLine(ROAD_LEFT, 30, ROAD_LEFT, 230, TFT_WHITE);
-        tft.drawLine(ROAD_RIGHT, 30, ROAD_RIGHT, 230, TFT_WHITE);
-
-        // Center line (dashed, animated)
-        tft.drawLine(ROAD_CENTER, 30, ROAD_CENTER, 230, TFT_YELLOW);
-        for(int y = 30 + roadOffset; y < 230; y += 20) {
-            tft.drawLine(ROAD_CENTER - 2, y, ROAD_CENTER + 2, y, TFT_YELLOW);
-        }
-
-        // Lane markers
-        int laneCenter = ROAD_LEFT + (ROAD_RIGHT - ROAD_LEFT) / 4;
-        tft.drawLine(laneCenter, 30, laneCenter, 230, TFT_WHITE);
-        laneCenter = ROAD_RIGHT - (ROAD_RIGHT - ROAD_LEFT) / 4;
-        tft.drawLine(laneCenter, 30, laneCenter, 230, TFT_WHITE);
-    }
-
-    void drawCar() {
-        int carX;
-        if(carLane == 0) {
-            carX = ROAD_LEFT + 15;
-        } else {
-            carX = ROAD_CENTER + 15;
-        }
-
-        // Car body
-        tft.fillRect(carX, CAR_Y, 30, 15, TFT_RED);
-        tft.fillRect(carX + 5, CAR_Y - 5, 20, 5, TFT_RED);
-
-        // Windows
-        tft.fillRect(carX + 7, CAR_Y - 4, 6, 4, TFT_CYAN);
-        tft.fillRect(carX + 17, CAR_Y - 4, 6, 4, TFT_CYAN);
-
-        // Wheels
-        tft.fillCircle(carX + 5, CAR_Y + 15, 3, TFT_BLACK);
-        tft.fillCircle(carX + 25, CAR_Y + 15, 3, TFT_BLACK);
-
-        // Headlights
-        tft.fillCircle(carX + 28, CAR_Y + 3, 2, TFT_YELLOW);
-        tft.fillCircle(carX + 28, CAR_Y + 10, 2, TFT_YELLOW);
-    }
-
-    void drawDonkey() {
-        if(!donkeyActive) return;
-
-        int donkeyX;
-        if(donkeyLane == 0) {
-            donkeyX = ROAD_LEFT + 12;
-        } else {
-            donkeyX = ROAD_CENTER + 12;
-        }
-
-        // Donkey body
-        tft.fillRect(donkeyX, donkeyY, 35, 25, TFT_BROWN);
-
-        // Donkey head
-        tft.fillRect(donkeyX + 25, donkeyY - 8, 12, 12, TFT_BROWN);
-
-        // Ears
-        tft.fillRect(donkeyX + 28, donkeyY - 15, 3, 8, TFT_BROWN);
-        tft.fillRect(donkeyX + 34, donkeyY - 15, 3, 8, TFT_BROWN);
-
-        // Eyes
-        tft.fillCircle(donkeyX + 30, donkeyY - 4, 2, TFT_WHITE);
-        tft.fillCircle(donkeyX + 35, donkeyY - 4, 2, TFT_WHITE);
-        tft.fillCircle(donkeyX + 30, donkeyY - 4, 1, TFT_BLACK);
-        tft.fillCircle(donkeyX + 35, donkeyY - 4, 1, TFT_BLACK);
-
-        // Nose
-        tft.fillCircle(donkeyX + 37, donkeyY - 2, 2, TFT_BLACK);
-
-        // Tail
-        tft.drawLine(donkeyX - 3, donkeyY + 10, donkeyX - 8, donkeyY + 5, TFT_BROWN);
-
-        // Legs
-        tft.fillRect(donkeyX + 5, donkeyY + 20, 5, 8, TFT_BROWN);
-        tft.fillRect(donkeyX + 25, donkeyY + 20, 5, 8, TFT_BROWN);
-    }
-
-    void drawExplosion() {
-        if(!explosion) return;
-
-        int carX;
-        if(carLane == 0) {
-            carX = ROAD_LEFT + 15;
-        } else {
-            carX = ROAD_CENTER + 15;
-        }
-
-        // Explosion animation frames
-        if(explosionFrame < 3) {
-            tft.fillCircle(carX + 15, CAR_Y + 7, 20, TFT_RED);
-            tft.fillCircle(carX + 15, CAR_Y + 7, 15, TFT_ORANGE);
-            tft.fillCircle(carX + 15, CAR_Y + 7, 10, TFT_YELLOW);
-        } else if(explosionFrame < 6) {
-            // Scattered parts (like the original!)
-            for(int i = 0; i < 8; i++) {
-                int offsetX = random(-30, 30);
-                int offsetY = random(-20, 20);
-                tft.fillCircle(carX + 15 + offsetX, CAR_Y + 7 + offsetY, 2, TFT_RED);
+    void drawDonkey(int dX, int dY, uint16_t color) {
+        // Smart erase logic: checks if we are drawing inside the Title Bar zone
+        if (color == TFT_BLACK) {
+            int top = dY;
+            int bottom = dY + 30;
+            
+            // Wipe the area that was occupied
+            if (top < 28) {
+                int headerH = min(bottom, 28) - max(top, 0);
+                tft.fillRect(dX - 12, max(top, 0), 24, headerH, TFT_DARKGREY);
+                restoreHeaderUI(); // Cleanly repair text layers
+                if (bottom >= 28) tft.drawFastHLine(0, 28, 240, TFT_WHITE);
             }
+            if (bottom > 28) {
+                int bodyTop = max(top, 28);
+                int bodyH = bottom - bodyTop;
+                tft.fillRect(dX - 12, bodyTop, 24, bodyH, TFT_BLACK);
+            }
+            return;
         }
 
-        // "BOOM!" text (just like original)
-        tft.setTextSize(2);
-        tft.setTextColor(TFT_RED);
-        tft.drawString("BOOM!", 10, 150);
+        // Only draw parts of the donkey visible on screen (Y >= 0)
+        if (dY + 30 < 0) return;
+
+        // Long Ears
+        if (dY >= 0) {
+            tft.fillRect(dX - 5, dY, 2, 6, color);
+            tft.fillRect(dX + 3, dY, 2, 6, color);
+        }
+        // Head
+        if (dY + 6 >= 0) tft.fillRect(dX - 6, dY + 6, 12, 8, color);
+        // Main Muzzle / Nose Detail
+        if (dY + 10 >= 0) tft.fillRect(dX - 4, dY + 11, 8, 3, 0xBDD7); 
+        // Torso Body
+        if (dY + 14 >= 0) tft.fillRect(dX - 9, dY + 14, 18, 14, color);
+        // Tail
+        if (dY + 28 >= 0) tft.fillRect(dX - 1, dY + 28, 2, 4, color);
     }
 
-    void drawGameOver() {
-        tft.fillRect(0, 100, 240, 80, TFT_BLACK);
-        tft.drawRect(0, 100, 240, 80, TFT_WHITE);
-
-        tft.setTextColor(TFT_RED);
-        tft.setTextSize(2);
-        tft.drawString("GAME OVER", 70, 120);
-
-        tft.setTextColor(TFT_WHITE);
-        tft.setTextSize(1);
-        tft.drawString("Final Score: " + String(playerScore), 80, 150);
-        tft.drawString("Donkey Wins!", 80, 165);
-
-        tft.setTextColor(TFT_GREEN);
-        tft.drawString("Tap to play again", 70, 185);
-    }
-
-    void drawStartScreen() {
-        tft.fillScreen(TFT_BLACK);
-
-        tft.setTextColor(TFT_YELLOW);
-        tft.setTextSize(2);
-        tft.drawString("DONKEY.BAS", 65, 50);
-
-        tft.setTextColor(TFT_WHITE);
-        tft.setTextSize(1);
-        tft.drawString("Original 1981 Game by", 55, 85);
-        tft.drawString("Bill Gates & Neil Konzen", 45, 100);
-
-        tft.drawString("Press SPACE to change lanes", 40, 140);
-        tft.drawString("Avoid the donkeys!", 65, 155);
-        tft.drawString("Get points as you pass them!", 40, 170);
-
-        tft.fillRoundRect(startBtnX, startBtnY + 40, startBtnW, startBtnH, 10, TFT_GREEN);
-        tft.setTextColor(TFT_BLACK);
-        tft.drawString("START", startBtnX + 32, startBtnY + 52);
-
-        // Draw sample car and donkey
-        carLane = 0;
-        drawCar();
-        donkeyLane = 1;
-        donkeyY = 80;
-        drawDonkey();
+    void drawPlayerCar(int cX, int cY, uint16_t color) {
+        if (color == TFT_BLACK) {
+            tft.fillRect(cX - 22, cY, 44, 45, TFT_BLACK);
+            return;
+        }
+        tft.fillRoundRect(cX - 18, cY, 36, 40, 4, color);
+        tft.fillRoundRect(cX - 13, cY + 12, 26, 18, 2, TFT_BLACK); 
+        tft.fillRect(cX - 10, cY + 14, 20, 6, 0x559D); 
+        tft.fillRoundRect(cX - 22, cY + 2, 6, 12, 2, 0x2104); 
+        tft.fillRoundRect(cX - 22, cY + 26, 6, 12, 2, 0x2104); 
+        tft.fillRoundRect(cX + 16, cY + 2, 6, 12, 2, 0x2104); 
+        tft.fillRoundRect(cX + 16, cY + 26, 6, 12, 2, 0x2104); 
     }
 
     void resetGame() {
-        playerScore = 0;
-        donkeyScore = 0;
-        carLane = 0;
-        donkeyActive = false;
-        explosion = false;
-        gameRunning = true;
-        donkeyY = DONKEY_START_Y;
-        roadOffset = 0;
-        lastDonkeySpawn = millis();
+        playerLane = 0;
+        gameSpeed = 5.0; // Base speed
+        spawnDonkey();
+        score = 0;
+        gameOver = false;
+        roadDashOffset = 0;
+
+        tft.fillRect(0, 30, 240, 290, TFT_BLACK);
+        updateScore();
     }
 
     void spawnDonkey() {
-        if(!donkeyActive && gameRunning && !explosion) {
-            donkeyLane = random(0, 2);
-            donkeyY = DONKEY_START_Y;
-            donkeyActive = true;
+        enemyLane = random(0, 2);
+        enemyY = -30; // Spawns cleanly above physical top edge
+    }
+
+    void updateRoadLines() {
+        roadDashOffset += (int)gameSpeed;
+        if (roadDashOffset >= 20) roadDashOffset = 0;
+
+        tft.drawFastVLine(120 - 1, 30, 290, TFT_WHITE);
+        tft.drawFastVLine(120, 30, 290, TFT_BLACK);
+
+        for (int y = 30 - roadDashOffset; y < 320; y += 20) {
+            if (y > 30) tft.fillRect(120 - 2, y - 8, 4, 8, TFT_BLACK);
+            if (y < 312) tft.fillRect(120 - 2, y, 4, 8, TFT_WHITE);
         }
     }
 
-    void updateDonkey() {
-        if(!donkeyActive || !gameRunning) return;
-
-        // Move donkey down the road
-        donkeyY += 3;
-
-        // Check if donkey reached bottom (missed)
-        if(donkeyY > 230) {
-            donkeyActive = false;
-            playerScore++;
-            if(playerScore > highScore) {
-                highScore = playerScore;
-            }
-            // Show "Donkey loses!" message (like original)
-            tft.setTextSize(1);
-            tft.setTextColor(TFT_GREEN);
-            tft.drawString("Donkey loses!", ROAD_RIGHT + 5, donkeyY - 10);
-            delay(500);
-            // Redraw that area
-            tft.fillRect(ROAD_RIGHT + 5, donkeyY - 15, 60, 15, TFT_BLACK);
-            return;
-        }
-
-        // Check collision
-        int carX = (carLane == 0) ? ROAD_LEFT + 15 : ROAD_CENTER + 15;
-        int donkeyX = (donkeyLane == 0) ? ROAD_LEFT + 12 : ROAD_CENTER + 12;
-
-        if(donkeyLane == carLane &&
-            abs(donkeyY - CAR_Y) < 25 &&
-            abs(donkeyX - carX) < 35) {
-            // COLLISION!
-            donkeyActive = false;
-        explosion = true;
-        explosionFrame = 0;
-        donkeyScore++;
-        lastExplosionTime = millis();
-
-        // Play "boom" sound effect through PC speaker (ESP32 compatible)
-        // Using tone() if your board supports it
-        // tone(SPEAKER_PIN, 100, 200);
-            }
-    }
-
-    void changeLane() {
-        if(!gameRunning || explosion) return;
-        carLane = !carLane;  // Toggle between 0 and 1
+    void updateScore() {
+        tft.fillRect(10, 35, 60, 20, TFT_BLACK);
+        tft.setTextColor(TFT_WHITE);
+        tft.setTextSize(2);
+        tft.setCursor(10, 35);
+        tft.print(score);
     }
 
 public:
-    DonkeyBAS() : AppBase("DONKEY", TFT_BROWN) {
-        highScore = 0;
-        resetGame();
-        gameRunning = false;
-        randomSeed(millis());
-    }
+    AppDonkey() : AppBase("DONKEY", CGA_MAGENTA) {}
 
     void start() override {
-        drawStartScreen();
-        gameRunning = false;
+        tft.fillScreen(TFT_BLACK);
+        tft.fillRect(0, 0, 240, 28, TFT_DARKGREY);
+        tft.drawFastHLine(0, 28, 240, TFT_WHITE);
+        restoreHeaderUI();
+
+        lastFrame = millis();
+        resetGame();
     }
 
     void loop() override {
-        if(!gameRunning && !explosion) {
-            delay(50);
-            return;
+        if (gameOver) return;
+
+        if (millis() - lastFrame > 33) {
+            lastFrame = millis();
+
+            // Run continuous speed ramping over time (cap at 18.0)
+            if (gameSpeed < 30.0) {
+                gameSpeed += 0.06;
+            }
+
+            updateRoadLines();
+
+            // Erase old Donkey
+            drawDonkey(getLaneX(enemyLane), (int)enemyY, TFT_BLACK);
+            
+            enemyY += gameSpeed; 
+
+            if (enemyY > 320) {
+                spawnDonkey();
+                score++;
+                updateScore();
+            }
+
+            // Draw Donkey (Can print over the title frame)
+            drawDonkey(getLaneX(enemyLane), (int)enemyY, DONKEY_BROWN); 
+            
+            // Draw Player Car (FIXED METHOD CALL)
+            drawPlayerCar(getLaneX(playerLane), 270, CGA_CYAN);
+
+            // Bounding box checking
+            if (enemyLane == playerLane && enemyY + 30 > 270 && enemyY < 310) {
+                gameOver = true;
+                tft.fillRoundRect(30, 100, 180, 100, 10, 0x18C3);
+                tft.drawRoundRect(30, 100, 180, 100, 10, TFT_WHITE);
+                tft.setTextColor(TFT_RED);
+                tft.setTextSize(3);
+                tft.drawString("CRASH", 68, 120);
+            }
         }
-
-        // Animate road
-        roadOffset = (roadOffset + 2) % 20;
-
-        // Spawn donkeys periodically (every 2-3 seconds)
-        if(!donkeyActive && gameRunning && !explosion &&
-            millis() - lastDonkeySpawn > random(2000, 3500)) {
-            spawnDonkey();
-        lastDonkeySpawn = millis();
-            }
-
-            if(gameRunning && !explosion) {
-                updateDonkey();
-            }
-
-            // Handle explosion animation
-            if(explosion) {
-                unsigned long now = millis();
-                if(now - lastExplosionTime > 100) {
-                    explosionFrame++;
-                    lastExplosionTime = now;
-
-                    if(explosionFrame >= 8) {
-                        explosion = false;
-                        if(donkeyScore >= 5) {  // Game ends after 5 hits (like original feel)
-                            gameRunning = false;
-                        } else {
-                            // Reset car position, continue
-                            carLane = 0;
-                        }
-                    }
-                }
-            }
-
-            // Draw everything
-            tft.fillScreen(TFT_BLACK);
-            drawTitleBar();
-            drawScores();
-            drawRoad();
-            drawCar();
-            drawDonkey();
-
-            if(explosion) {
-                drawExplosion();
-            }
-
-            if(!gameRunning && !explosion && donkeyScore > 0) {
-                drawGameOver();
-            }
-
-            delay(30);  // Smooth gameplay
     }
 
     void touch(uint16_t x, uint16_t y) override {
-        // Exit button
-        if(x > exitBtnX && x < (exitBtnX + exitBtnW) &&
-            y > exitBtnY && y < (exitBtnY + exitBtnH)) {
+        if (x > 180 && x < 240 && y > 0 && y < 30) {
             closeCurrentApp();
-        return;
-            }
+            return;
+        }
 
-            // Start button or restart
-            if(!gameRunning && !explosion) {
-                if((x > startBtnX && x < (startBtnX + startBtnW) &&
-                    y > startBtnY + 40 && y < (startBtnY + 40 + startBtnH)) ||
-                    (x > 0 && x < 240)) {  // Tap anywhere to start
-                        resetGame();
-                        gameRunning = true;
-                        donkeyActive = false;
-                        explosion = false;
-                        return;
-                    }
-            }
-
-            // Game controls - tap anywhere to change lanes (like SPACE bar)
-            if(gameRunning && !explosion) {
-                changeLane();
-            }
+        if (gameOver) {
+            resetGame();
+        } else {
+            // Unconditionally toggle current lane status regardless of click side
+            // FIXED METHOD CALL
+            drawPlayerCar(getLaneX(playerLane), 270, TFT_BLACK);
+            playerLane = (playerLane == 0) ? 1 : 0;
+        }
     }
 };
 
-REGISTER_APP(DonkeyBAS);
+REGISTER_APP(AppDonkey);

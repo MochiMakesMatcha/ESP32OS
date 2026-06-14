@@ -61,8 +61,15 @@ struct LocalAlert { String app; String title; String message; };
 LocalAlert myAlerts[3];
 int alertCount = 0;
 
+// --- BLUETOOTH AUDIO GLOBALS ---
+int btVolume = 50;        // 0-100
+bool btIsPlaying = false; // Play/Pause state
+String btDeviceName = "Bluetooth Device";
+bool btIsConnected = false;
+unsigned long lastVolumeChange = 0; // Debounce volume updates
+
 // Navigation States
-int currentPage = 0; // 0 = Clock, 1 = Notifications, 2 = Launcher, 3 = WiFi Setup
+int currentPage = 0; // 0 = Clock, 1 = Notifications, 2 = Bluetooth, 3 = Launcher, 4 = WiFi Setup
 int localNotifIndex = 0;   
 int appLauncherPage = 0; // Tracks which page of apps we are on
 const int APPS_PER_PAGE = 4; // Max apps per screen
@@ -90,7 +97,7 @@ void setup() {
   String savedSSID = preferences.getString("ssid", "");
   String savedPass = preferences.getString("pass", "");
   
-  // Populate the UI variables for Page 3
+  // Populate the UI variables for Page 4
   tempSSID = savedSSID;
   tempPass = savedPass;
   preferences.end();
@@ -148,6 +155,9 @@ void loop() {
   // --- STANDARD OS BACKGROUND TASKS ---
   chronos.loop(); 
 
+  // Update Bluetooth state from Chronos
+  updateBluetoothState(); 
+
   int pending = chronos.getNotificationCount();
   if (pending > 0) {
     for (int i = 0; i < pending; i++) {
@@ -179,8 +189,10 @@ void loop() {
   } else if (currentPage == 1) {
     if (pageChanged) { drawSingleNotificationPage(); pageChanged = false; }
   } else if (currentPage == 2) {
-    if (pageChanged) { drawLauncherPage(); pageChanged = false; }
+    if (pageChanged) { drawBluetoothAudioPage(); pageChanged = false; }
   } else if (currentPage == 3) {
+    if (pageChanged) { drawLauncherPage(); pageChanged = false; }
+  } else if (currentPage == 4) {
     if (pageChanged) { drawWiFiPage(); pageChanged = false; }
   }
   delay(50);
@@ -190,7 +202,7 @@ void handleTouch(uint16_t tx, uint16_t ty) {
   // 1. Check Main Toggle Button (RESTORED for all pages)
   if (tx >= mainBtnX && tx <= (mainBtnX + mainBtnW) && ty >= mainBtnY && ty <= (mainBtnY + mainBtnH)) {
     currentPage++;
-    if (currentPage > 3) currentPage = 0; // Cycle back to Clock
+    if (currentPage > 4) currentPage = 0; // Cycle back to Clock
     
     // Skip empty notification page if no alerts exist
     if (currentPage == 1 && alertCount == 0) currentPage = 2; 
@@ -209,8 +221,66 @@ void handleTouch(uint16_t tx, uint16_t ty) {
     }
   }
 
-  // 3. App Launcher Touch Detection (Arrows & Grid)
+  // 3. Bluetooth Audio Controls
   if (currentPage == 2) {
+    // Volume Up Button (lower left)
+    if (tx >= 10 && tx <= 80 && ty >= 175 && ty <= 230) {
+      if (btVolume < 100) {
+        btVolume += 5;
+        if (chronos.isConnected()) {
+          chronos.setVolume(btVolume);
+          Serial.println("[BT] Volume: " + String(btVolume) + "%");
+        }
+        lastVolumeChange = millis();
+      }
+      pageChanged = true;
+      return;
+    }
+    // Volume Down Button (lower right)
+    if (tx >= 160 && tx <= 230 && ty >= 175 && ty <= 230) {
+      if (btVolume > 0) {
+        btVolume -= 5;
+        if (chronos.isConnected()) {
+          chronos.setVolume(btVolume);
+          Serial.println("[BT] Volume: " + String(btVolume) + "%");
+        }
+        lastVolumeChange = millis();
+      }
+      pageChanged = true;
+      return;
+    }
+    // Previous Track Button (upper left)
+    if (tx >= 10 && tx <= 70 && ty >= 62 && ty <= 127) {
+      if (chronos.isConnected()) {
+        chronos.musicControl(MUSIC_PREVIOUS);
+        Serial.println("[BT] Previous track");
+      }
+      pageChanged = true;
+      return;
+    }
+    // Play/Pause Button (upper center)
+    if (tx >= 80 && tx <= 160 && ty >= 62 && ty <= 127) {
+      if (chronos.isConnected()) {
+        chronos.musicControl(MUSIC_TOGGLE);
+        Serial.println("[BT] Play/Pause toggled");
+        btIsPlaying = !btIsPlaying;
+      }
+      pageChanged = true;
+      return;
+    }
+    // Next Track Button (upper right)
+    if (tx >= 170 && tx <= 230 && ty >= 62 && ty <= 127) {
+      if (chronos.isConnected()) {
+        chronos.musicControl(MUSIC_NEXT);
+        Serial.println("[BT] Next track");
+      }
+      pageChanged = true;
+      return;
+    }
+  }
+
+  // 4. App Launcher Touch Detection (Arrows & Grid)
+  if (currentPage == 3) {
     int totalApps = getInstalledApps().size();
     int maxPages = (totalApps == 0) ? 1 : (totalApps + APPS_PER_PAGE - 1) / APPS_PER_PAGE;
 
@@ -242,8 +312,8 @@ void handleTouch(uint16_t tx, uint16_t ty) {
     }
   }
 
-  // 4. WiFi QWERTY Touch Detection
-  if (currentPage == 3) {
+  // 5. WiFi QWERTY Touch Detection
+  if (currentPage == 4) {
     // Input Field Toggles
     if (ty >= 35 && ty <= 65) { wifiEditingMode = 0; pageChanged = true; return; }
     if (ty >= 70 && ty <= 100) { wifiEditingMode = 1; pageChanged = true; return; }
@@ -313,14 +383,28 @@ void handleTouch(uint16_t tx, uint16_t ty) {
 // OS UI DRAWING FUNCTIONS
 // ==========================================
 
+void updateBluetoothState() {
+  // Sync connection status from Chronos
+  bool wasConnected = btIsConnected;
+  btIsConnected = chronos.isConnected();
+  
+  if (btIsConnected != wasConnected) {
+    Serial.println(btIsConnected ? "[BT] Device connected" : "[BT] Device disconnected");
+  }
+  
+  // Device name and state are tracked locally since Chronos doesn't expose getters
+  // btDeviceName, btVolume, and btIsPlaying update when buttons are pressed
+}
+
 void drawMainChevron() {
   tft.drawRoundRect(mainBtnX, mainBtnY, mainBtnW, mainBtnH, 4, TFT_BLUE);
   tft.setTextColor(TFT_CYAN);
   tft.setTextSize(2);
   
   if (currentPage == 0) tft.drawString("LOG", mainBtnX + 13, mainBtnY + 18); 
-  else if (currentPage == 1) tft.drawString("APP", mainBtnX + 13, mainBtnY + 18);
-  else if (currentPage == 2) tft.drawString("WIFI", mainBtnX + 8, mainBtnY + 18);
+  else if (currentPage == 1) tft.drawString("BT", mainBtnX + 16, mainBtnY + 18);
+  else if (currentPage == 2) tft.drawString("APP", mainBtnX + 13, mainBtnY + 18);
+  else if (currentPage == 3) tft.drawString("WIFI", mainBtnX + 8, mainBtnY + 18);
   else tft.drawString("CLK", mainBtnX + 13, mainBtnY + 18);
 }
 
@@ -429,6 +513,87 @@ void drawSingleNotificationPage() {
     tft.drawString(msg.substring(i, i + 17), 10, yOffset);
     yOffset += 20; 
   }
+}
+
+void drawBluetoothAudioPage() {
+  tft.fillScreen(TFT_BLACK);
+  tft.fillRect(0, 0, 240, 24, tft.color565(30, 30, 30));
+  
+  tft.setTextColor(TFT_WHITE);
+  tft.setTextSize(1);
+  tft.drawString("BLUETOOTH AUDIO", 10, 8);
+
+  drawMainChevron();
+
+  // Connection Status & Device Info (compact top section)
+  tft.setTextColor(btIsConnected ? TFT_GREEN : TFT_RED);
+  tft.fillCircle(235, 40, 4, btIsConnected ? TFT_GREEN : TFT_RED);
+  
+  tft.setTextColor(TFT_CYAN);
+  tft.setTextSize(1);
+  String displayName = btDeviceName;
+  if (displayName.length() > 24) {
+    displayName = displayName.substring(0, 21) + "...";
+  }
+  tft.drawString(displayName, 10, 35);
+  
+  tft.setTextColor(btIsConnected ? TFT_GREEN : TFT_RED);
+  tft.setTextSize(1);
+  tft.drawString(btIsConnected ? "CONNECTED" : "OFFLINE", 10, 48);
+
+  // ========== PLAYBACK CONTROLS AT TOP ==========
+  
+  // Previous Track Button (left)
+  tft.fillRoundRect(10, 62, 60, 65, 6, TFT_DARKCYAN);
+  tft.setTextColor(TFT_CYAN);
+  tft.setTextSize(2);
+  tft.drawString("|<", 23, 88);
+
+  // Play/Pause Button (center) - LARGER
+  tft.fillRoundRect(80, 62, 80, 65, 6, btIsPlaying ? TFT_ORANGE : TFT_LIGHTGREY);
+  tft.setTextColor(TFT_BLACK);
+  tft.setTextSize(4);
+  tft.drawString(btIsPlaying ? "||" : ">", 105, 80);
+
+  // Next Track Button (right)
+  tft.fillRoundRect(170, 62, 60, 65, 6, TFT_DARKCYAN);
+  tft.setTextColor(TFT_CYAN);
+  tft.setTextSize(2);
+  tft.drawString(">|", 182, 88);
+
+  // ========== VOLUME CONTROLS LOWER DOWN ==========
+  
+  // Volume Label & Percentage
+  tft.setTextColor(TFT_YELLOW);
+  tft.setTextSize(1);
+  tft.drawString("VOL: " + String(btVolume) + "%", 10, 143);
+  
+  // Volume bar visualization (wider)
+  int barWidth = (btVolume / 100.0) * 160;
+  tft.fillRect(10, 154, 160, 14, tft.color565(40, 40, 40));
+  tft.fillRect(10, 154, barWidth, 14, TFT_GREEN);
+  tft.drawRect(10, 154, 160, 14, TFT_CYAN);
+
+  // Volume Up Button (left side)
+  tft.fillRoundRect(10, 175, 70, 55, 6, TFT_GREEN);
+  tft.setTextColor(TFT_BLACK);
+  tft.setTextSize(3);
+  tft.drawString("+", 38, 196);
+
+  // Volume Down Button (right side)
+  tft.fillRoundRect(160, 175, 70, 55, 6, TFT_RED);
+  tft.setTextColor(TFT_BLACK);
+  tft.setTextSize(3);
+  tft.drawString("-", 193, 196);
+
+  // Status text at bottom
+  tft.setTextColor(TFT_WHITE);
+  tft.setTextSize(1);
+  String statusText = btIsPlaying ? "Playing" : "Paused";
+  if (!btIsConnected) {
+    statusText = "No Device";
+  }
+  tft.drawString(statusText, 10, 250);
 }
 
 void drawLauncherPage() {
